@@ -1246,6 +1246,7 @@ function run(c, sig) {
     case 'mastering': {
       const m = X.mt_create(fs, n, block);
       X.mt_settings(m, c.style ?? 0, c.intensity ?? 0.5, 0, c.target ?? -14, c.ceiling ?? -1, 0.5, 0, 0, 0, 0, 0, 0, 0);
+      if (c.medium) X.mt_medium(m, c.medium);
       const st = stereo ? 1 : 0;
       blocks(n, block, (s, k) => { fill(X.mt_left(m), X.mt_right(m), s, k); X.mt_energy(m, k, st); });
       const from = X.mt_window_from(m), length = X.mt_window_length(m);

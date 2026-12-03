@@ -388,6 +388,9 @@ for i, name in enumerate(STYLES):
     case(f"mastering/{name}", "mastering", MIX, style=i, block=4096)
 case("mastering/balanced-at-9", "mastering", MIX, style=0, target=-9, block=4096)
 case("mastering/gentle-at-16", "mastering", MIX, style=4, target=-16, block=4096)
+# where it's going: vinyl (-16 LUFS, -6 dB peaks) and cassette (-14 LUFS, -3 dB peaks)
+case("mastering/vinyl", "mastering", MIX, style=0, target=-16, ceiling=-6, medium=1, block=4096)
+case("mastering/cassette", "mastering", MIX, style=0, target=-14, ceiling=-3, medium=2, block=4096)
 # ---- mastering as you listen (mm_*): the chain alone, hearing the original, and a service's level on a device
 case("mastering/monitor/chain", "master-monitor", MIX, block=128)
 case("mastering/monitor/original", "master-monitor", MIX, block=128, original=1)
@@ -654,8 +657,11 @@ for kind in ("squeak", "pick", "boom"):
     native(f"native/guitar-fixes/{kind}", GUITAR, kind, amount=0.8, block=512)
 for i, name in enumerate(STYLES):
     native(f"native/master-chain/{name}", SONG, "master-chain", style=i, block=1024)
+native("native/master-chain/vinyl", SONG, "master-chain", style=0, medium=1, block=1024)
+native("native/master-chain/cassette", SONG, "master-chain", style=0, medium=2, block=1024)
 case("native/follow/vox", "follow", VOX, hop=4800, native=True)
 native("native/de-esser/vox", VOX, "de-esser", amount=1.0, freq=6500, block=512)
+native("native/de-esser/spike", VOX, "de-esser", amount=0.8, freq=5500, spike=1, block=512)
 native("native/pitch-engine/correction", VOX, "pitch-engine", key=0, scale=0, speedMs=20, block=512)
 native("native/pitch-engine/harmony", VOX, "pitch-engine", key=0, scale=0, speedMs=20, harmony=1, interval=3, block=512)
 native("native/body/guitar", GUITAR, "body", block=512)

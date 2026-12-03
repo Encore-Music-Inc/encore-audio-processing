@@ -30,6 +30,22 @@ namespace
         return s;
     }
 
+    // New settings from the arguments; the medium stays what mc_medium / mm_medium set
+    void applySettings (vs::MasterChain& chain, int style, float intensity, float inputDb, float targetLufs, float ceilingDb,
+                        float glue, float width, float sat, const float* tone)
+    {
+        auto s = settingsOf (style, intensity, inputDb, targetLufs, ceilingDb, glue, width, sat, tone);
+        s.medium = chain.getSettings().medium;
+        chain.setSettings (s);
+    }
+
+    void setMedium (vs::MasterChain& chain, int medium)
+    {
+        auto s = chain.getSettings();
+        s.medium = medium;
+        chain.setSettings (s);
+    }
+
     void setUserEq (vs::MasterChain& chain, float low, float mid, float high)
     {
         auto s = chain.getSettings();
@@ -59,6 +75,8 @@ namespace
             case 6: return c.isLearning() ? 1.0f : 0.0f;
             case 7: return c.isSettling() ? 1.0f : 0.0f;
             case 8: return c.getLearned().valid ? 1.0f : 0.0f;
+            case 15: case 16: case 17: return c.glueGrDb (what - 15);
+            case 18: return c.deEssGrDb();
             default: return (what >= 9 && what < 14) ? c.toneDbNow (what - 9) : 0.0f;
         }
     }
@@ -90,8 +108,12 @@ extern "C"
                                            float glue, float width, float sat, float t0, float t1, float t2, float t3, float t4)
     {
         const float t[] { t0, t1, t2, t3, t4 };
-        static_cast<Instance*> (p)->chain.setSettings (settingsOf (style, intensity, inputDb, targetLufs, ceilingDb, glue, width, sat, t));
+        applySettings (static_cast<Instance*> (p)->chain, style, intensity, inputDb, targetLufs, ceilingDb, glue, width, sat, t);
     }
+
+    // Where the master is going: 0 digital, 1 vinyl, 2 cassette (vs::MasterChain::Medium).
+    // Kept by later mc_settings calls. The loudness target and ceiling are mc_settings'.
+    EMSCRIPTEN_KEEPALIVE void mc_medium (void* p, int medium) { setMedium (static_cast<Instance*> (p)->chain, medium); }
 
     // Processes n samples of the instance's own buffers in place
     EMSCRIPTEN_KEEPALIVE void mc_process (void* p, int n)
@@ -105,7 +127,10 @@ extern "C"
 
     // 0 out short-term, 1 out momentary, 2 out integrated, 3 in short-term,
     // 4 limiter gain reduction, 5 learn progress, 6 learning, 7 settling,
-    // 8 learned valid, 9..13 current tone moves (dB)
+    // 8 learned valid, 9..13 current tone moves (dB), 14 unused (mm_get: the
+    // original's match gain), 15..17 glue gain reduction on the low, mid and
+    // high band (dB, positive), 18 de-esser gain reduction (dB, positive; 0
+    // for digital)
     EMSCRIPTEN_KEEPALIVE float mc_get (void* p, int what) { return meterOf (static_cast<Instance*> (p)->chain, what); }
 
     // Learned values: 0 valid, 1 pre-gain, 2 drive, 3..7 tone match, 8..10 band levels
@@ -152,8 +177,8 @@ extern "C"
     // the original", a streaming service's level and a playback device, with
     // a live spectrum. Per block: the song's samples in mm_left/right,
     // mm_process (h, n), what to play back in mm_left/right. Settings (then the
-    // user EQ), learned values and meters as the mc_* functions; mm_get also
-    // reads 14, the original's match gain (dB).
+    // user EQ, the medium), learned values and meters as the mc_* functions;
+    // mm_get also reads 14, the original's match gain (dB).
     EMSCRIPTEN_KEEPALIVE void* mm_create (double sampleRate, int maxBlock)
     {
         auto* m = new Monitor();
@@ -170,8 +195,10 @@ extern "C"
                                            float glue, float width, float sat, float t0, float t1, float t2, float t3, float t4)
     {
         const float t[] { t0, t1, t2, t3, t4 };
-        static_cast<Monitor*> (p)->m.chain.setSettings (settingsOf (style, intensity, inputDb, targetLufs, ceilingDb, glue, width, sat, t));
+        applySettings (static_cast<Monitor*> (p)->m.chain, style, intensity, inputDb, targetLufs, ceilingDb, glue, width, sat, t);
     }
+    // As mc_medium: 0 digital, 1 vinyl, 2 cassette; kept by later mm_settings calls
+    EMSCRIPTEN_KEEPALIVE void mm_medium (void* p, int medium) { setMedium (static_cast<Monitor*> (p)->m.chain, medium); }
     EMSCRIPTEN_KEEPALIVE void mm_user_eq (void* p, float low, float mid, float high) { setUserEq (static_cast<Monitor*> (p)->m.chain, low, mid, high); }
     EMSCRIPTEN_KEEPALIVE void mm_lock_learned (void* p, float pre, float drive, float t0, float t1, float t2, float t3, float t4,
                                                float b0, float b1, float b2)
