@@ -128,6 +128,14 @@ extern "C"
         vs::MasterChain::overrideStyle (style, t, c, sat, width, monoHz);
     }
 
+    // Calibration: how much of the gap to the reference balance the auto tone
+    // match corrects per tone band (0..), and its limit (dB), for every instance
+    EMSCRIPTEN_KEEPALIVE void mc_override_match (float f0, float f1, float f2, float f3, float f4, float capDb)
+    {
+        const float f[] { f0, f1, f2, f3, f4 };
+        vs::MasterChain::overrideMatch (f, capDb);
+    }
+
     EMSCRIPTEN_KEEPALIVE void mc_lock_learned (void* p, float pre, float drive, float t0, float t1, float t2, float t3, float t4,
                                                float b0, float b1, float b2)
     {
