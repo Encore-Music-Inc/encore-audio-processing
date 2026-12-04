@@ -4,6 +4,62 @@ Each release's notes, newest first. When a release is published, the release
 job puts its section on the GitHub release (see "Release notes" in
 `CLAUDE.md`).
 
+## v5.0.0
+
+Mastering knows where a song is going (digital, vinyl or cassette), and the
+mastering styles and the tone match are refitted. The styles' new values move
+mastering results, so a product needs to check its masters again.
+
+### What's new
+- Mastering for vinyl and cassette (`MasterChain::Settings::medium`, and
+  `mc_medium`, `mm_medium` and `mt_medium` in the browser), on top of the
+  chosen style. Vinyl: a low cut at 25 Hz, mono lows up to 150 Hz, no extra
+  width, lighter glue and saturation, a softer top and firm de-essing.
+  Cassette: a low cut at 40 Hz, mono lows up to 100 Hz, no saturation, a
+  softer top and lighter de-essing. Digital sounds exactly as before.
+- How hard the glue works in each band, and the de-esser, in dB
+  (`MasterChain::glueGrDb` and `deEssGrDb`, and values 15 to 18 of `mc_get`
+  and `mm_get`), for a meter.
+- The de-esser's spike mode: it acts only when the top band is louder than
+  its usual share of the signal and its own recent level. Its usual mode is
+  unchanged.
+- The tone match's table can be changed by calibration tools
+  (`MasterChain::overrideMatch`, `mc_override_match`).
+
+### What's changed
+- The Balanced, Heavy, Bright and Warm styles are refitted: less glue and new
+  tone values.
+- The tone match corrects each band by its own share of the difference from
+  the reference (none in the lows, the most in the air band), by 9 dB at
+  most.
+- The reference set (`reference.json`) has new mastering results for the
+  refitted styles, and new cases for mastering to vinyl and cassette and for
+  the spike de-esser. Every other case keeps its results.
+
+### Downloads
+- `master.wasm`: the browser engine, with `master.wasm.sha256`.
+- `tunings.json`, `scales.json`, `chords.json`, `presets.json`: the tuner's
+  instruments and tunings, the scale library, the chord types and the chains'
+  presets for the browser, each with its `.sha256`.
+- `reference.json`: the reference set, with `reference.json.sha256`.
+
+### Using it
+Pin `external/encore-audio-processing` to `v5.0.0`, then fetch its JUCE by
+path:
+
+```
+git -C external/encore-audio-processing submodule update --init --depth 1 external/JUCE
+```
+
+On Apple systems, link the Accelerate framework (JUCE products already do).
+Green Room pins `master.wasm`, `tunings.json`, `scales.json`, `chords.json`
+and `reference.json` by their SHA-256 and runs `wasm/reference.mjs` on them.
+
+### Built on
+JUCE 9.0.5. `master.wasm` is built without JUCE, with Emscripten 6.0.13.
+
+Questions or problems: support@encoremusic.studio
+
 ## v4.0.0
 
 What the Green Room's tools in the ENCORE. app need: restoration of record
