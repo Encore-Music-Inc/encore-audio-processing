@@ -5,8 +5,10 @@
 #include "JuceInclude.h"
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include "Biquad.h"
 #include "Crossover.h"
+#include "DeEsser.h"
 #include "Dynamics.h"
 #include "Loudness.h"
 #include "Spectrum.h"
@@ -18,9 +20,10 @@ namespace vs
 {
     // One-knob mastering chain.
     //
-    //   learned pre-gain  ->  tone EQ (auto-matched + style + trims)
-    //   ->  3-band glue compression  ->  saturation  ->  width (mono bass)
-    //   ->  optional ambience  ->  drive  ->  true-peak limiter
+    //   learned pre-gain  ->  low cut (vinyl, cassette)  ->  3-band glue compression
+    //   ->  tone EQ (auto-matched + style + medium + trims)  ->  saturation
+    //   ->  width (mono bass)  ->  de-esser (vinyl, cassette)  ->  optional ambience
+    //   ->  drive  ->  true-peak limiter
     //
     // "Learning" (the Listen button): while the song plays, the chain measures
     // its loudness and tonal balance, normalises it to a fixed working level
@@ -67,19 +70,45 @@ namespace vs
             d.sat = sat; d.width = width; d.monoBassHz = monoBassHz;
         }
 
+        // For calibration tools: how much of the gap to the reference balance
+        // the auto tone match corrects, per tone band, and its limit in dB
+        // (shared by all instances)
+        static void overrideMatch (const float* fraction5, float capDb)
+        {
+            for (int b = 0; b < numTone; ++b) matchTable()[b] = fraction5[b];
+            matchTable()[numTone] = capDb;
+        }
+
     private:
+        static float* matchTable()
+        {
+            // low: none (the style sets it), air: strong (songs differ most up
+            // top), limit 9 dB (4.5 dB at Normal)
+            static float m[numTone + 1] { 0.0f, 0.35f, 0.35f, 0.35f, 3.0f, 9.0f };
+            return m;
+        }
+
         static StyleDef* styleTable()
         {
-            // Balanced, Heavy, Bright and Warm are fitted to measurements of
-            // reference masters at "Normal" intensity (tone per octave and
-            // dynamics, on "And it Rained", 2026-10-23). Tone values
-            // apply at full intensity, so Normal (0.5) gets half.
+            // Fitted closed-loop (2026-11-13): the whole chain renders a mix at
+            // Normal, the result's tone (5 bands) and loudness range are measured
+            // against a reference master of the same mix, and the style (and the
+            // auto match strength, matchTable) is nudged until they match.
+            // Balanced is fitted on two songs at once ("And it Rained" and "Voice
+            // Mail"), which need opposite top ends: the air band adapts to each
+            // song (strong auto match), presence is the even split between them.
+            // Heavy and Bright are fitted on "And it Rained" with Balanced's
+            // two-song presence shift. Warm has no reference: Balanced, warmer.
+            // The first fit (2026-10-23) left the auto match and glue out of the
+            // loop: masters came out muffled and over-compressed (less loudness
+            // range than the reference). Tone values apply at full intensity, so
+            // Normal (0.5) gets half.
             static StyleDef defs[numStyles] {
                 //  name         blurb                                              tone: low, lowmid, mid, pres, air     glue low/mid/high       fast   sat    width  space match  rel  mono Hz
-                { "Balanced",  "Balanced tone and solid glue for any mix",        { -2.84f, -1.01f, -1.42f, -1.16f, 3.81f },                   { 1.29f, 1.24f, 1.19f }, false, 0.10f, 1.05f, 0.00f, 1.0f, 80,  60 },
-                { "Heavy",     "Huge lows, scooped mids, bite up top",            { 15.34f, -8.49f, -6.72f, 0.33f, 4.83f },                   { 2.30f, 2.30f, 2.30f }, true,  0.30f, 1.00f, 0.00f, 1.0f, 60,  120 },
-                { "Bright",    "Open and airy: lows and highs up, mids clear",    { 1.09f, -1.65f, -6.10f, -0.51f, 5.30f },                   { 0.71f, 0.66f, 0.66f }, false, 0.05f, 1.05f, 0.00f, 1.0f, 120, 60 },
-                { "Warm",      "Smooth upper mids, sparkle on top, warm glue",    { -4.80f, -0.48f, -3.75f, -6.46f, 8.14f },                   { 0.83f, 0.78f, 0.73f }, false, 0.40f, 1.00f, 0.00f, 1.0f, 100, 60 },
+                { "Balanced",  "Balanced tone and solid glue for any mix",        { -0.38f, 0.39f, -1.42f, -0.89f, 6.77f },                   { 0.44f, 0.42f, 0.40f }, false, 0.10f, 1.05f, 0.00f, 1.0f, 80,  60 },
+                { "Heavy",     "Huge lows, scooped mids, bite up top",            { 18.00f, -8.39f, -6.72f, 1.27f, 6.05f },                   { 0.93f, 0.93f, 0.93f }, true,  0.30f, 1.00f, 0.00f, 1.0f, 60,  120 },
+                { "Bright",    "Open and airy: lows and highs up, mids clear",    { 2.57f, -1.27f, -6.10f, 0.59f, 4.74f },                    { 0.03f, 0.03f, 0.03f }, false, 0.05f, 1.05f, 0.00f, 1.0f, 120, 60 },
+                { "Warm",      "Smooth upper mids, sparkle on top, warm glue",    { 1.10f, 1.40f, -1.42f, -2.90f, 5.80f },                    { 0.50f, 0.48f, 0.45f }, false, 0.40f, 1.00f, 0.00f, 1.0f, 100, 60 },
                 { "Gentle",    "Barely there: light glue, keeps the dynamics",    { 0, 0, 0, 0, 0 },                   { 0.20f, 0.20f, 0.15f }, false, 0.00f, 1.00f, 0.00f, 0.5f, 150, 60 },
                 { "Wide",      "Wide stereo and a touch of air and ambience",     { 0, -0.5f, 0, 0.5f, 1.0f },         { 0.30f, 0.30f, 0.25f }, false, 0.05f, 1.35f, 0.12f, 0.9f, 120, 60 },
                 { "Arena",     "Big, saturated and wide",                         { 1.5f, 0, -0.5f, 0.5f, 1.0f },      { 0.50f, 0.45f, 0.40f }, false, 0.70f, 1.25f, 0.06f, 0.9f, 100, 60 },
@@ -89,6 +118,34 @@ namespace vs
         }
 
     public:
+        // Where the master is going, on top of the style: the format's own needs, not a sound.
+        // Vinyl: a cutting lathe needs the low end mono (side-to-side bass makes the stylus jump),
+        // no rumble, firm de-essing (sharp highs distort the groove), lighter glue and saturation to
+        // keep the dynamics, no extra width. Cassette: tape runs out of room in the extreme highs and
+        // lows first, so a softer top, a low cut, steady lows, and no added saturation (the tape
+        // brings its own). The loudness target and ceiling come with the medium from the product.
+        // Digital changes nothing.
+        enum Medium { digital = 0, vinylDisc, cassetteTape };
+        static constexpr int numMedia = 3;
+        struct MediumDef
+        {
+            float lowCutHz;          // rumble and sub-bass below this are cut (4th-order Butterworth; 0 = off)
+            float deEss;             // how firmly sharp highs (s, t, cymbals) are tamed, 0..1 (0 = off)
+            float monoBassMinHz;     // the low end is mono at least up to here
+            float widthMax;          // the stereo width never goes past this
+            float tone[numTone];     // dB on top of the style's tone: low, low-mid, mid, presence, air
+            float satScale, glueScale;
+        };
+        static const MediumDef& medium (int i)
+        {
+            static const MediumDef defs[numMedia] {
+                { 0,  0.0f, 0,   2.0f, { 0, 0, 0, 0, 0 },                1.0f, 1.0f },
+                { 25, 0.8f, 150, 1.0f, { 0, 0, 0, -0.5f, -1.0f },        0.5f, 0.6f },
+                { 40, 0.6f, 100, 1.0f, { -1.0f, 0.5f, 0, -0.5f, -2.5f }, 0.0f, 1.1f },
+            };
+            return defs[juce::jlimit (0, numMedia - 1, i)];
+        }
+
         struct Settings
         {
             int style = universal;
@@ -103,6 +160,7 @@ namespace vs
             float glue = 0.5f;          // 0.5 = style default, 0 = none, 1 = double
             float widthTrim = 0.0f;     // -0.5..+0.5
             float satTrim = 0.0f;       // -1..+1
+            int medium = digital;       // where it's going (Medium)
         };
 
         // What learning figured out; saved with the project
@@ -125,6 +183,13 @@ namespace vs
             hp2.setType (LR::highPass); hp2.setCutoffFrequency (3000.0f);
             ap2.setType (LR::allPass);  ap2.setCutoffFrequency (3000.0f);
             sideHp.prepare (fs); sideHp.setType (LR::highPass); sideHp.setCutoffFrequency (120.0f);
+            for (int m = 0; m < numMedia; ++m)
+                if (medium (m).lowCutHz > 0.0f)
+                    lowCut[m].setSections (butterworth (BiquadCoefs::Type::highPass, fs, medium (m).lowCutHz, 4));
+            lastMedium = digital;
+            deEsser.prepare ({ fs, (std::uint32_t) maxBlock, 2 });
+            deEsser.setMode (DeEsser::Mode::spike);
+            lastDeEss = -1.0f;
 
             for (auto& b : bands) b.assign ((size_t) maxBlock, 0.0f);
             for (auto& b : bandsR) b.assign ((size_t) maxBlock, 0.0f);
@@ -219,6 +284,8 @@ namespace vs
         void process (float* l, float* r, int n)
         {
             const auto& st = style (settings.style);
+            const int mediumNow = juce::jlimit (0, numMedia - 1, settings.medium);
+            const auto& md = medium (mediumNow);
             const float k = styleAmount (settings.intensity);
             float* ch[2] { l, r };
 
@@ -236,16 +303,20 @@ namespace vs
             // learned pre-gain to the working level
             for (int i = 0; i < n; ++i) { const float g = preGain.getNextValue(); l[i] *= g; r[i] *= g; }
 
+            // low cut: rumble and sub-bass out, before learning hears the song (vinyl and cassette)
+            if (mediumNow != lastMedium) { lastMedium = mediumNow; lowCut[mediumNow].reset(); }
+            if (md.lowCutHz > 0.0f) lowCut[mediumNow].processPair (l, r, n);
+
             if (learning && hasSignal) analyse (l, r, n);
 
             // 3-band glue first, so it can't squash the style's EQ moves back down
-            const float glueScale = settings.glue * 2.0f;
+            const float glueScale = settings.glue * 2.0f * md.glueScale;
             glue (l, r, n, st, k * glueScale);
 
             // tone EQ
             float toneDb[numTone];
             for (int b = 0; b < numTone; ++b)
-                toneDb[b] = juce::jlimit (-18.0f, 18.0f, (learned.toneMatch[b] * st.matchStrength + st.tone[b]) * k + settings.toneTrim[b]);
+                toneDb[b] = juce::jlimit (-18.0f, 18.0f, (learned.toneMatch[b] * st.matchStrength + st.tone[b]) * k + settings.toneTrim[b] + md.tone[b]);
             updateTone (toneDb);
             updateUserEq();
             for (int c = 0; c < 2; ++c)
@@ -258,14 +329,15 @@ namespace vs
                 }
 
             // saturation
-            const float sat = juce::jlimit (0.0f, 1.0f, st.sat * k + settings.satTrim * 0.5f);
+            const float sat = juce::jlimit (0.0f, 1.0f, (st.sat * k + settings.satTrim * 0.5f) * md.satScale);
             saturator.setDrive (sat * 0.6f);
             juce::dsp::AudioBlock<float> block (ch, 2, (size_t) n);
             saturator.process (block);
 
             // width with mono bass
-            const float width = juce::jlimit (0.0f, 2.0f, 1.0f + (st.width - 1.0f) * k + settings.widthTrim);
-            if (st.monoBassHz != lastMonoHz) { lastMonoHz = st.monoBassHz; sideHp.setCutoffFrequency (st.monoBassHz); }
+            const float width = juce::jlimit (0.0f, md.widthMax, 1.0f + (st.width - 1.0f) * k + settings.widthTrim);
+            const float monoHz = std::max (st.monoBassHz, md.monoBassMinHz);
+            if (monoHz != lastMonoHz) { lastMonoHz = monoHz; sideHp.setCutoffFrequency (monoHz); }
             for (int i = 0; i < n; ++i)
             {
                 const float m = midOf (l[i], r[i]);
@@ -273,6 +345,14 @@ namespace vs
                 s = sideHp.processSample (0, s) * width; // centred low end
                 l[i] = m + s; r[i] = m - s;
             }
+
+            // de-esser on spikes only (vinyl and cassette)
+            if (md.deEss > 0.001f)
+            {
+                if (md.deEss != lastDeEss) { lastDeEss = md.deEss; deEsser.setParams (md.deEss, deEssHz); }
+                deEsser.process (ch, 2, n);
+            }
+            else deEsser.meterDb.store (0.0f);
 
             // ambience
             const float space = st.space * k;
@@ -295,7 +375,10 @@ namespace vs
             outMeter.process (l, r, n);
         }
 
-        float glueGrDb (int band) const { return grDb[band]; }
+        // Gain reduction now, dB (positive, 0 when none): the glue on band 0..2
+        // (low, mid, high), and the de-esser (vinyl and cassette)
+        float glueGrDb (int band) const { return grDb[juce::jlimit (0, 2, band)]; }
+        float deEssGrDb() const { return deEsser.meterDb.load(); }
         float toneDbNow (int b) const { return lastTone[b]; }
 
     private:
@@ -487,9 +570,10 @@ namespace vs
                 double s = 0.0; int c = 0;
                 for (int k = 0; k < numAnalysis; ++k)
                     if (analysisFreq (k) >= lo[b] && analysisFreq (k) <= hi[b]) { s += diff[k] - mean; ++c; }
-                // correct a third of the gap, never more than 3 dB: a nudge on
-                // top of the style's own curve, not a re-mix
-                learned.toneMatch[b] = c > 0 ? juce::jlimit (-3.0f, 3.0f, (float) (0.35 * s / c)) : 0.0f;
+                // correct part of the gap (matchTable), within a limit: a nudge
+                // on top of the style's own curve, not a re-mix
+                const float cap = matchTable()[numTone];
+                learned.toneMatch[b] = c > 0 ? juce::jlimit (-cap, cap, (float) (matchTable()[b] * s / c)) : 0.0f;
             }
 
             learned.bandLevelDb[0] = bandLevelEstimate (0);
@@ -534,6 +618,12 @@ namespace vs
 
         Saturator saturator;
         ReverbEngine reverb;
+
+        BiquadChain lowCut[numMedia];
+        int lastMedium = digital;
+        DeEsser deEsser;
+        static constexpr float deEssHz = 5500.0f;
+        float lastDeEss = -1.0f;
 
         Biquad analysis[numAnalysis];
         double analysisAcc[numAnalysis] {};

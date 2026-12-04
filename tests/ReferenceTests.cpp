@@ -1824,6 +1824,7 @@ namespace
             chain->prepare (fs, block);
             vs::MasterChain::Settings s;
             s.style = (int) c.get ("style", 0);
+            s.medium = (int) c.get ("medium", 0);
             chain->setSettings (s);
             chain->lockLearned (lockedLearned());
             out.push_back ({ "latency", (double) chain->getLatency() });
@@ -1833,6 +1834,7 @@ namespace
         {
             vs::DeEsser x;
             x.prepare ({ fs, (std::uint32_t) block, 2 });
+            if (c.get ("spike", 0) != 0) x.setMode (vs::DeEsser::Mode::spike);
             x.setParams (amount, (float) c.get ("freq", 6500));
             inBlocks (ch, block, [&] (float** p, int nc, int k) { x.process (p, nc, k); });
         }
@@ -2019,6 +2021,7 @@ namespace
             st.intensity = (float) c.get ("intensity", 0.5);
             st.targetLufs = (float) c.get ("target", -14);
             st.ceilingDb = (float) c.get ("ceiling", -1);
+            st.medium = (int) c.get ("medium", 0);
             vs::Mastering m;
             m.begin (fs, st, n);
             blocks (n, block, [&] (std::int64_t s, int k) { m.feedEnergy (in->l.data() + s, right (s), k); });

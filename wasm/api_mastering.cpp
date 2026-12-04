@@ -4,7 +4,7 @@
 // the instance's buffers, so its length isn't limited by the module's memory.
 // Built with the other wasm/api_*.cpp files into master.wasm by wasm/build.sh.
 //
-// Order: mt_create, mt_settings (and mt_user_eq), then
+// Order: mt_create, mt_settings (and mt_user_eq, mt_medium), then
 //   pass 1: fill mt_left / mt_right, mt_energy; repeat over the whole song
 //   pass 2: mt_window_from / mt_window_length name a stretch: feed it with
 //           mt_window, then mt_learn (or mt_set_learned instead of passes 1 and 2)
@@ -72,6 +72,14 @@ extern "C"
     {
         auto& s = get (p)->settings;
         s.userEq[0] = low; s.userEq[1] = mid; s.userEq[2] = high;
+        get (p)->restart();
+    }
+
+    // Where the master is going (as mc_medium): 0 digital, 1 vinyl, 2 cassette.
+    // Kept by later mt_settings calls; starts over from pass 1
+    EMSCRIPTEN_KEEPALIVE void mt_medium (void* p, int medium)
+    {
+        get (p)->settings.medium = medium;
         get (p)->restart();
     }
 

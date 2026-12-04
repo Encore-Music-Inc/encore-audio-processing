@@ -2,6 +2,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <cstdio>
 #include "dsp/MasterChain.h"
+#include "dsp/DeEsser.h"
 
 namespace
 {
@@ -105,6 +106,27 @@ namespace
     {
         for (size_t i = 0; i < s.l.size(); ++i) if (! std::isfinite (s.l[i]) || ! std::isfinite (s.r[i])) return false;
         return true;
+    }
+
+    // Learn on the whole input, then master it with what was learned, lined up with the input
+    Stereo learnAndRender (const Stereo& in, const vs::MasterChain::Settings& s)
+    {
+        vs::MasterChain learner;
+        learner.prepare (fs, 512);
+        learner.setSettings (s);
+        learner.startLearning();
+        runChain (learner, in);
+        learner.finishLearningNow();
+        vs::MasterChain chain;
+        chain.prepare (fs, 512);
+        chain.setSettings (s);
+        chain.lockLearned (learner.getLearned());
+        const size_t lat = (size_t) chain.getLatency();
+        Stereo padded = in;
+        padded.l.resize (in.l.size() + lat, 0.0f); padded.r.resize (in.r.size() + lat, 0.0f);
+        auto out = runChain (chain, padded);
+        out.l.erase (out.l.begin(), out.l.begin() + (long) lat); out.r.erase (out.r.begin(), out.r.begin() + (long) lat);
+        return out;
     }
 }
 
@@ -223,8 +245,8 @@ int main()
         expect ("dull mix gets more air than a bright one", dull.toneMatch[4] > bright.toneMatch[4] + 2.0f,
                 "air: dull " + juce::String (dull.toneMatch[4], 1) + " dB, bright " + juce::String (bright.toneMatch[4], 1) + " dB");
         bool bounded = true;
-        for (auto* l : { &dull, &bright }) for (float v : l->toneMatch) bounded = bounded && std::abs (v) <= 4.0f;
-        expect ("tone corrections stay within +/-4 dB", bounded);
+        for (auto* l : { &dull, &bright }) for (float v : l->toneMatch) bounded = bounded && std::abs (v) <= 9.0f;
+        expect ("tone corrections stay within the 9 dB limit", bounded);
     }
 
     // 7. Silence in, silence out (no noise, no NaN, no learning from nothing)
@@ -236,6 +258,117 @@ int main()
         auto out = runChain (chain, z);
         expect ("silence stays silent", finite (out) && samplePeakDb (out) < -100.0f && ! chain.getLearned().valid,
                 juce::String (samplePeakDb (out), 1) + " dBFS");
+    }
+
+    // 9. Where it's going: vinyl and cassette get their format's handling, digital is untouched by it
+    {
+        const size_t sr = (size_t) fs, N = sr * 12;
+        Stereo in { std::vector<float> (N), std::vector<float> (N) };
+        juce::Random rnd (11);
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        for (size_t i = 0; i < N; ++i)
+        {
+            const double t = (double) i / fs, beat = std::fmod (t, 0.5), sec = std::fmod (t, 1.0);
+            const double bass = 0.3 * std::sin (twoPi * 55 * t) * std::exp (-beat * 3), chord = 0.1 * (std::sin (twoPi * 220 * t) + std::sin (twoPi * 330 * t));
+            const double ess = sec > 0.5 && sec < 0.6 ? 0.25 * (rnd.nextFloat() * 2.0f - 1.0f) : 0.0, rumble = 0.08 * std::sin (twoPi * 14 * t);
+            in.l[i] = (float) (bass + chord + ess + rumble);
+            in.r[i] = (float) (0.7 * bass + chord - ess + rumble);   // the bass leans left: stereo lows
+        }
+        auto render = [&] (float lufs, float ceiling, int medium)
+        {
+            vs::MasterChain::Settings s; s.style = vs::MasterChain::universal; s.intensity = 0.5f; s.targetLufs = lufs; s.ceilingDb = ceiling; s.medium = medium;
+            return learnAndRender (in, s);
+        };
+        // each test tone's exact amplitude (projection), against the chord's, so a quieter master isn't mistaken for a filtered one
+        auto amp = [&] (const std::vector<float>& x, double hz)
+        {
+            double a = 0, b = 0;
+            for (size_t i = sr; i < N; ++i) { a += x[i] * std::sin (twoPi * hz * (double) i / fs); b += x[i] * std::cos (twoPi * hz * (double) i / fs); }
+            return 2 * std::hypot (a, b) / (double) (N - sr);
+        };
+        auto rel = [&] (const std::vector<float>& x, double hz, const Stereo& o) { return 20 * std::log10 (amp (x, hz) / amp (o.l, 220)); };
+        auto lowSide = [&] (const Stereo& o) { std::vector<float> sd (N); for (size_t i = 0; i < N; ++i) sd[i] = 0.5f * (o.l[i] - o.r[i]); return rel (sd, 55, o); };
+        auto sub = [&] (const Stereo& o) { return rel (o.l, 14, o); };
+        auto peak = [&] (const Stereo& o) { float p = 0; for (size_t i = sr; i < N; ++i) p = std::max ({ p, std::abs (o.l[i]), std::abs (o.r[i]) }); return 20 * std::log10 (p); };
+        auto ess = [&] (const Stereo& o)
+        {
+            vs::Biquad a, b;   // 2nd-order high-pass at 7 kHz, twice
+            a.c = b.c = vs::BiquadCoefs::highPass (fs, 7000.0, 0.7071);
+            double e = 0; int n = 0;
+            for (size_t i = 0; i < N; ++i)
+            {
+                const float h = b.process (0, a.process (0, o.l[i]));
+                const double t = std::fmod ((double) i / fs, 1.0);
+                if (i >= sr && t > 0.52 && t < 0.58) { e += (double) h * h; ++n; }
+            }
+            return 10 * std::log10 (e / n) - 20 * std::log10 (amp (o.l, 220));
+        };
+        const auto streaming = render (-14, -1, 0), vinyl = render (-16, -6, 1), cassette = render (-14, -3, 2);
+        const double side = lowSide (streaming) - lowSide (vinyl), vSub = sub (streaming) - sub (vinyl), cSub = sub (streaming) - sub (cassette);
+        const double vEss = ess (streaming) - ess (vinyl);
+        expect ("vinyl: lows mono (side bass >= 15 dB lower)", side >= 15, juce::String (side, 1) + " dB lower");
+        expect ("vinyl: peaks held at about -6 dB", peak (vinyl) <= -5.8f, juce::String (peak (vinyl), 2) + " dBFS");
+        expect ("vinyl: rumble cut (>= 10 dB less below 20 Hz)", vSub >= 10, juce::String (vSub, 1) + " dB less");
+        expect ("vinyl: s sounds tamed (>= 4 dB less in the bursts)", vEss >= 4, juce::String (vEss, 1) + " dB less");
+        expect ("cassette: peaks held at about -3 dB", peak (cassette) <= -2.8f, juce::String (peak (cassette), 2) + " dBFS");
+        expect ("cassette: rumble cut (>= 10 dB less below 20 Hz)", cSub >= 10, juce::String (cSub, 1) + " dB less");
+
+        // digital after vinyl leaves nothing behind: sample-identical to a chain that was always digital
+        vs::MasterChain::Settings d; d.targetLufs = -14;
+        vs::MasterChain fresh, switched;
+        fresh.prepare (fs, 512); switched.prepare (fs, 512);
+        fresh.setSettings (d);
+        auto v = d; v.medium = vs::MasterChain::vinylDisc;
+        switched.setSettings (v); switched.setSettings (d);
+        const auto a = runChain (fresh, in), b = runChain (switched, in);
+        expect ("digital: sample-identical after switching from vinyl", a.l == b.l && a.r == b.r && switched.deEssGrDb() == 0.0f);
+
+        // the de-esser's meter moves on vinyl, during the bursts
+        vs::MasterChain meter;
+        meter.prepare (fs, 512);
+        vs::MasterChain::Settings vinylSettings; vinylSettings.targetLufs = -16; vinylSettings.ceilingDb = -6; vinylSettings.medium = vs::MasterChain::vinylDisc;
+        meter.setSettings (vinylSettings);
+        float most = 0.0f;
+        Stereo work = in;
+        for (size_t start = 0; start < N; start += 512)
+        {
+            const int len = (int) std::min ((size_t) 512, N - start);
+            meter.process (work.l.data() + start, work.r.data() + start, len);
+            most = std::max (most, meter.deEssGrDb());
+        }
+        expect ("vinyl: de-esser meter shows its cut (positive dB)", most > 0.5f && most <= 12.0f, juce::String (most, 1) + " dB");
+    }
+
+    // 10. The de-esser: relative is the default and spike only takes the spikes
+    {
+        auto vox = music (4.0, 0.3f, 31, 6.0f);
+        auto run = [&] (vs::DeEsser& x, Stereo s)
+        {
+            for (size_t start = 0; start < s.l.size(); start += 512)
+            {
+                const int len = (int) std::min ((size_t) 512, s.l.size() - start);
+                float* ch[2] { s.l.data() + start, s.r.data() + start };
+                x.process (ch, 2, len);
+            }
+            return s;
+        };
+        vs::DeEsser byDefault, relative;
+        for (auto* x : { &byDefault, &relative }) { x->prepare ({ fs, 512u, 2u }); x->setParams (1.0f, 6500.0f); }
+        relative.setMode (vs::DeEsser::Mode::spike); relative.setMode (vs::DeEsser::Mode::relative);
+        const auto a = run (byDefault, vox), b = run (relative, vox);
+        expect ("de-esser: relative mode by default", byDefault.getMode() == vs::DeEsser::Mode::relative && a.l == b.l && a.r == b.r);
+
+        // a steady bright tone is left alone in spike mode once its average has caught up
+        vs::DeEsser spike;
+        spike.prepare ({ fs, 512u, 2u });
+        spike.setMode (vs::DeEsser::Mode::spike);
+        spike.setParams (0.8f, 5500.0f);
+        auto steady = sine (8000.0f, 3.0, -12.0f);
+        auto out = run (spike, steady);
+        double eIn = 0.0, eOut = 0.0;
+        for (size_t i = (size_t) (2 * fs); i < out.l.size(); ++i) { eIn += (double) steady.l[i] * steady.l[i]; eOut += (double) out.l[i] * out.l[i]; }
+        const double changeDb = 10.0 * std::log10 (eOut / eIn);
+        expect ("de-esser spike: a steady bright tone is left alone", std::abs (changeDb) < 0.1, juce::String (changeDb, 2) + " dB in its last second");
     }
 
     // 8. CPU
